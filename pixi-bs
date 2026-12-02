@@ -113,6 +113,15 @@ if [[ ${_WS_ACTIVE_ENVDIR:-} != "$ENVDIR" ]]; then
         
         # Binary is present and executable already?
         if [[ ! -x $PIXI ]]; then
+            mkdir -p "$(dirname "$pixi_bin")"
+            local pixi_lock_fd
+            exec {pixi_lock_fd}>"$pixi_bin.lock"
+            flock "$pixi_lock_fd"
+            if [[ -x $pixi_bin ]]; then
+                exec {pixi_lock_fd}>&-
+                return
+            fi
+
             local arch
             arch=$(uname -m)
 
@@ -127,11 +136,10 @@ if [[ ${_WS_ACTIVE_ENVDIR:-} != "$ENVDIR" ]]; then
 
             if command -v curl &>/dev/null; then
                 curl -fsSL "${URL}" -o "$tmp/p.tgz" || die "curl failed to download: $URL"
-                curl -fsSL "${URL}.sha265" -o "$tmp/p.tgz.sha256" || die "curl failed to download: ${URL}.sha256"
+                curl -fsSL "${URL}.sha256" -o "$tmp/p.tgz.sha256" || die "curl failed to download: ${URL}.sha256"
             elif command -v wget &>/dev/null; then
-                # TODO: Correct the syntax for wget
-                wget -qO- "${URL}" "$tmp/p.tgz" || die "wget failed to download: $URL"
-                wget -qO- "${URL}.sha265" "$tmp/p.tgz.sha256" || die "wget failed to download: ${URL}.sha256"
+                wget -qO "$tmp/p.tgz" "${URL}" || die "wget failed to download: $URL"
+                wget -qO "$tmp/p.tgz.sha256" "${URL}.sha256" || die "wget failed to download: ${URL}.sha256"
             else
                 die "need curl or wget to download pixi"
             fi
@@ -153,6 +161,7 @@ if [[ ${_WS_ACTIVE_ENVDIR:-} != "$ENVDIR" ]]; then
             sync 
             # Rename the final file to drop the .tmp extension, which is guaranteed atomic
             mv "$pixi_bin.tmp" "$pixi_bin"
+            exec {pixi_lock_fd}>&-
         fi
     }
 
@@ -168,7 +177,7 @@ if [[ ${_WS_ACTIVE_ENVDIR:-} != "$ENVDIR" ]]; then
         STAMP=$(get_stamp) || die "failed to get stamp for $TOML and $LOCK"
 
         # prepend our hook stamp comment to the existing activation hook
-        { gen_hook_stamp; cat "$HOOK.tmp"; } > "$HOOK.new"
+        { gen_hook_stamp "$STAMP"; cat "$HOOK.tmp"; } > "$HOOK.new"
 
         mv "$HOOK.new" "$HOOK"
     }
