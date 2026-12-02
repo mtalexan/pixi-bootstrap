@@ -1,226 +1,166 @@
 #!/usr/bin/env bash
-# Usage:
-#   pixi-bs PROJECT_DIR COMMAND [ARGS...]
+# Usage: pixi-bs PROJECT_DIR COMMAND [ARGS...]
+#
+# PROJECT_DIR is the directory containing pixi.toml and optionally pixi.lock. 
+#             If there is no pixi.lock already, or it's not up to date with the
+#             pixi.toml, it will be updated automatically and must be writeable.
+# COMMAND is the script interpreter to execute within the environment. e.g. 'python', 'ruby', etc.
+# ARGS should almost always be '$@', so the arguments to the script are passed thru.
+#
+# Example shebang:
+#   #!/usr/bin/env -S bash -c 'd=$(dirname "$(readlink -e -- "$1")"); exec "$d/../../pixi-bs" "$d/../../.." python "$@"' _
+# Kernel shebang length limits apply (can be as low as 128 in some cases).
+#
+# This will automatically download the PIXI_VERSION of pixi into the global PIXI_BIN_CACHE if it's not already
+# present, and will then activate the environment in the project root that's described by the pixi.toml. A pixi.lock
+# will be respected if present. The interpreter command specified will then be run to execute the script the
+# shebang is in from within that environment.
+# Calls to other scripts with the shebangs will activate the new environment on top of the current one only if
+# it's different from the current one. If the shebang is for the same environment, activation is skipped and
+# the interpreter is executed directly.
 # 
-# PROJECT_DIR is the path to a folder containing the pixi.toml and optional pixi.lock.
-# COMMAND is the command to re-exec as, e.g. the interpreter for the script the shebang appears in.
-# ARGS are all the arguments passed to the script, which should be passed thru to the script when it's re-exec'd with the interpreter.
+# NOTE: Pixi doesn't support read-only project directories, it always unconditionally attempts to create a .pixi/ at least.
+# NOTE: Pixi effectively only supports detatched environments if enabled in a global config.
 # 
-# Example as a script shebang:
-#     #!/usr/bin/env -S bash -c 'd=$(dirname "$(readlink -e "$1")"); exec "$d/../../pixi-bs" "$d/../../.." python "$@"' _
-#   This resolves the actual path to the script the shebang is in, and sets `d` to it.
-#   It then re-execs as pixi-bs from a directory 2 above the script, and passes a PROJECT_DIR 3 levels above the script.
-#   It wants the python interpreter to run the rest of the script, and passes all arguments thru to the script.
-# 
-# WARNING: Shebang lines can be capped at a maximum of 128 chars in some systems!
-# 
+# Pixi operates by creating a global pixi tool cache in PIXI_CACHE_DIR which it then usually hardlinks from into the project
+# .pixi/ folder. This limits tool duplication between different workspaces.
+# The pixi.lock is generated next to the pixi.toml if it doesn't already exist, and is only updated if the pixi.toml is changed.
+#
 # Global Environment Variables:
-#  PIXI_VERSION: The version of pixi to use. Defaults to 0.70.0. Ignored if WS_PIXI is set explicitly and already exists.
-#  PIXI_URL: Optional URL root to download pixi artifacts from. Defaults to https://github.com/prefix-dev/pixi/releases/download/ which will download from 
-#            https://github.com/prefix-dev/pixi/releases/download/v$PIXI_VERSION/pixi-$arch-unknown-linux-musl.tar.gz and the *.sha256 file to verify it.
-#  WS_TOOLS_CACHE: Optional location to use as the global pixi cache. Can be shared safely across all environments on the system. 
-#                  Defaults to XDG_CACHE_HOME/ws-tools or $HOME/.cache/ws-tools.
-#  WS_PIXI: Optional path to the pixi binary to use. Defaults to $WS_TOOLS_CACHE/pixi-$PIXI_VERSION/pixi
-#  _WS_ACTIVE_ENVDIR: Set internally to detect re-entry, or entry into a different pixi environment.
+#   PIXI_VERSION: Pixi binary version to download/use, default 0.70.0.
+#   PIXI_URL: Release URL root for the pixi binary. Default https://github.com/prefix-dev/pixi/releases/download.
+#             Will have /v$PIXI_VERSION/pixi-$ARCH-unknown-linux-musl.tar.gz appended to it.
+#   PIXI_BIN_CACHE: Global cache folder for downloaded pixi binaries. Uses a PIXI_VERSION subfolder for each version.
+#                  Must be an absolute path. Defaults to ${XDG_CACHE_HOME:-$HOME/.cache}/pixi-binaries.
+#   PIXI_CACHE_DIR: Global shared package cache. Default from Pixi binary.
+#                   Pixi checks this, then RATTLER_CACHE_DIR, then if $XDG_CACHE_HOME/pixi exists it uses that, but if
+#                   not then it checks the rattler::default_cache_dir setting in the global config. Usually this will
+#                   end up as $HOME/.cache/rattler/cache
+# Reserved:
+#   _PIXI_BS_ACTIVE_PROJECT: Used internally to track what workspace environment we're currently in,
+#                             if any, so we can avoid re-activating an environment we're already in.
+#                             Note that entering a new pixi environment on top of an existing one ism
+#                             not considered equivalent and re-entering the outer one will re-activate it.
 set -euo pipefail
 
-die() { 
+die() {
     echo >&2 "pixi-bs:" "$@"
     exit 1
 }
 
 (( $# >= 2 )) || die "usage: pixi-bs PROJECT_DIR COMMAND [ARGS...]"
 
-PROJECT_DIR=$(cd "$1" 2>/dev/null && pwd -P) || die "project dir '$1' does not exist"
+PROJECT_DIR=$(readlink -e -- "$1") || die "project dir '$1' does not exist"
+[[ -d $PROJECT_DIR ]] || die "project dir isn't a directory: $PROJECT_DIR"
+[[ -w $PROJECT_DIR ]] || die "project dir must be writeable: $PROJECT_DIR"
 shift
 
-# These paths are hardcoded by pixi.
-TOML=$PROJECT_DIR/pixi.toml
-readonly TOML
-LOCK=$PROJECT_DIR/pixi.lock
-readonly LOCK
-HOOK=$PROJECT_DIR/.pixi/activate.sh
-readonly HOOK
-# This must have the /bin subfolder for the environment underneath it.
-ENVDIR=$PROJECT_DIR/.pixi/envs/default
-readonly ENVDIR
+# Make sure we have a pixi.toml in the project directory.
+PIXI_TOML=$PROJECT_DIR/pixi.toml
+[[ -f $PIXI_TOML ]] || die "Required $PIXI_TOML doesn't exist"
 
-# flock we use to make bootstrapping the environment parallel-safe.
-BS_LOCK=$PROJECT_DIR/.pixi/bootstrap.lock
-readonly BS_LOCK
+# PROJECT_DIR must already be an absolute path with all symlinks resolved, so different relative paths
+# from separate script shebangs resolve to the same thing.
+# 
+# We assume that pixi environments will only be nested by calls to other scripts that also use
+# the shebang. So we don't need to handle the case where re-entering an already-active environment might have
+# changed the settings or workspace definition.
+if [[ ${_PIXI_BS_ACTIVE_PROJECT:-} == "$PROJECT_DIR" ]]; then
+    # We're already within the pixi environment, we just need to exec as the interpreter command
+    exec "$@"
+fi
+
+PIXI_VERSION=${PIXI_VERSION:-0.70.0}
+[[ $PIXI_VERSION =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || die "invalid PIXI_VERSION '$PIXI_VERSION'"
 
 PIXI_URL=${PIXI_URL:-https://github.com/prefix-dev/pixi/releases/download}
-PIXI_URL=${PIXI_URL%/} # strip trailing slash, if any
-readonly PIXI_URL
+PIXI_URL=${PIXI_URL%/} # strip trailing /
 
-# We can generate the lock file, but we have to have the TOML file
-[[ -f $TOML ]] || die "need pixi.toml in $PROJECT_DIR"
+binary_cache=${PIXI_BIN_CACHE:-}
+if [[ -z $binary_cache ]]; then
+    # only do these checks if PIXI_BIN_CACHE wasn't set directly.
+    cache_home=${XDG_CACHE_HOME:-${HOME:+$HOME/.cache}}
+    [[ -n $cache_home ]] || die "set PIXI_BIN_CACHE, XDG_CACHE_HOME, or HOME"
+    binary_cache=$cache_home/pixi-binaries
+fi
 
-# _WS_ACTIVE_ENVDIR is set to the project's ENVDIR when we enter an environment.
-# Skip re-entry if we're already in the correct environment.
-if [[ ${_WS_ACTIVE_ENVDIR:-} != "$ENVDIR" ]]; then
-    PIXI_VERSION=${PIXI_VERSION:-0.70.0}
-    
-    CACHE=
-    if [[ -n ${WS_TOOLS_CACHE:-} ]]; then
-      CACHE=$WS_TOOLS_CACHE
-    elif [[ -n ${XDG_CACHE_HOME:-} ]]; then
-      CACHE=$XDG_CACHE_HOME/ws-tools
-    elif [[ -n $HOME ]]; then
-      CACHE=$HOME/.cache/ws-tools
-    else
-        die "Neither WS_TOOLS_CACHE, XDG_CACHE_HOME, nor HOME is set"
-    fi
+[[ $binary_cache == /* ]] || die "Pixi binary cache must be an absolute path: $binary_cache"
 
-    PIXI=${WS_PIXI:-$CACHE/pixi-$PIXI_VERSION/pixi}
-    
-    mkdir -p "$PROJECT_DIR/.pixi"
+PIXI=$binary_cache/$PIXI_VERSION/pixi
 
-    # Generate the sha256sum of the TOML+lock that describes our exact environment.
-    # If TOML or lock is missing, returns an error instead.
-    get_stamp() {
-        [[ -f $TOML ]] || return 1
-        [[ -f $LOCK ]] || return 1
-        cat "$TOML" "$LOCK" | sha256sum | cut -d' ' -f1
-    }
+# Ensures we have a copy of the pixi binary in $PIXI_BIN_CACHE/$PIXI_VERSION/pixi, downloading it if necessary.
+# Uses an flock to avoid parallel re-downloading acrosss all possible uses of this script.
+# Written as a function so it can have an isolated cleanup trap, and to scope the flock's automatic release.
+get_pixi() (
+    local pixi_bin=$1
 
-    # Gets the stamp line we add/expect in the hook file.
-    # Args:
-    #  1: The stamp to generate the line for.
-    gen_hook_stamp() {
-        echo "# stamp $1"
-    }
-
-    # Check if we have all the necessary files, and the hook has the correct stamp.
-    # Any of the required files missing is treated as an out-of-sync pixi environment.
-    hook_ok() { 
-        [[ -d $ENVDIR ]] || return 1
-        [[ -f $HOOK ]] || return 1
-        STAMP=$(get_stamp) || return 1
-
-        [[ $(head -n1 "$HOOK") == "$(gen_hook_stamp ${STAMP})" ]]; 
-    }
-
-    # Downloads the pixi binary for the current architecture if needed.
-    # Downloads and extracts atomically, and verifies the download's sha256sum.
-    # Args:
-    #   1: Location for the final binary (absolute path). Paths will be created if they don't exist.
-    # Globals:
-    #   PIXI_VERSION: The version number of pixi to download. E.g. '0.70.0'
-    #   PIXI_URL: The URL root to download from. Will have '/v$PIXI_VERSION/pixi-$arch-unknown-linux-musl.tar.gz' appended to it.
-    get_pixi() {
-        local pixi_bin="$1"
+    # Skip if already present as an executable file.
+    if ! [[ -f $pixi_bin && -x $pixi_bin ]]; then
+        if [[ -e $pixi_bin ]] && [[ ! -f $pixi_bin ]]; then
+            die "Pixi binary path is populated with something other than a file: $pixi_bin"
+        fi
         
-        # Binary is present and executable already?
-        if [[ ! -x $PIXI ]]; then
-            mkdir -p "$(dirname "$pixi_bin")"
-            local pixi_lock_fd
-            exec {pixi_lock_fd}>"$pixi_bin.lock"
-            flock "$pixi_lock_fd"
-            if [[ -x $pixi_bin ]]; then
-                exec {pixi_lock_fd}>&-
-                return
-            fi
+        # make sure the output directory exists
+        local pixi_dir
+        pixi_dir=$(dirname "$pixi_bin")
+        mkdir -p "$pixi_dir"
 
+        # Get the flock. Released automatically on function exit
+        local pixi_lock_fd    
+        exec {pixi_lock_fd}>"$pixi_bin.lock"
+        flock "$pixi_lock_fd" # waits indefinitely
+
+        # re-check if someone else already downloaded it while we were waiting on teh lock
+        if ! [[ -f $pixi_bin && -x $pixi_bin ]]; then
+            local tmp
+            tmp=$(mktemp -d ".pixi-download.XXXXXXXX") || die "failed to create temporary download folder"
+            # cleanup on function return
+            trap 'rm -rf "$tmp"' RETURN
+    
             local arch
             arch=$(uname -m)
 
-            # temporary download folder within the cache
-            local tmp
-            tmp=$(mktemp -d 'pixi-download.XXXXXXXX') || die "failed to create temporary download folder"
-            # Clean up our leftover temporary download folder on leaving this function
-            trap 'rm -rf "$tmp"' RETURN
-
-            local URL
-            URL="${PIXI_URL}/v${PIXI_VERSION}/pixi-${arch}-unknown-linux-musl.tar.gz"
-
+            # download the file and the sha256 file
+            local url="${PIXI_URL}/v${PIXI_VERSION}/pixi-${arch}-unknown-linux-musl.tar.gz"
             if command -v curl &>/dev/null; then
-                curl -fsSL "${URL}" -o "$tmp/p.tgz" || die "curl failed to download: $URL"
-                curl -fsSL "${URL}.sha256" -o "$tmp/p.tgz.sha256" || die "curl failed to download: ${URL}.sha256"
+                curl -fsSL "$url" -o "$tmp/p.tgz" || die "curl failed to download: $url"
+                curl -fsSL "$url.sha256" -o "$tmp/p.tgz.sha256" || die "curl failed to download: $url.sha256"
             elif command -v wget &>/dev/null; then
-                wget -qO "$tmp/p.tgz" "${URL}" || die "wget failed to download: $URL"
-                wget -qO "$tmp/p.tgz.sha256" "${URL}.sha256" || die "wget failed to download: ${URL}.sha256"
+                wget -qO "$tmp/p.tgz" "$url" || die "wget failed to download: $url"
+                wget -qO "$tmp/p.tgz.sha256" "$url.sha256" || die "wget failed to download: $url.sha256"
             else
                 die "need curl or wget to download pixi"
             fi
 
-            # Extract the sha256sum from the sha256 file
+            # extract the sha256 from the downloaded sha256 file
             local sha
-            sha=$(cat "$tmp/p.tgz.sha256" | cut -d' ' -f1) || die "failed to read sha256 from $tmp/p.tgz.sha256"
-            # Construct the sha256sum file format for a sha256sum check on our renamed file, and verify it matches
+            sha=$(cut -d' ' -f1 "$tmp/p.tgz.sha256") || die "failed to read sha256 from $tmp/p.tgz.sha256"
+
+            # 'sha256sum -c' normally expects the output of a `sha256sum` command to be written to a file, and
+            # verifies using that checksum file. Replicate what that output checksum file would look like for
+            # our actual tarball file name so we can pipe it to the check.
             echo "$sha  $tmp/p.tgz" | sha256sum -c - >&2 || die "sha256sum failed to verify $tmp/p.tgz"
 
-            # Extract the binary from the tarball
-            tar -xzf "$tmp/p.tgz" -C "$tmp"
+            # extract all contents
+            tar -xzf "$tmp/p.tgz" -C "$tmp" || die "failed to extract $tmp/p.tgz"
 
-            # Create the final output folder for the binary
-            mkdir -p "$(dirname "$pixi_bin")"
-            # Move the extracted binary to the final folder with a .tmp extension, in case it's being moved across filesystems
-            mv "$tmp/pixi" "$pixi_bin.tmp"
-            # In journaling file systems, the binary contents are not guaranteed queued ahead of a rename, so force the sync.
-            sync 
-            # Rename the final file to drop the .tmp extension, which is guaranteed atomic
-            mv "$pixi_bin.tmp" "$pixi_bin"
-            exec {pixi_lock_fd}>&-
+            # The release archive contains a top-level executable named pixi.
+            [[ -f $tmp/pixi ]] || die "downloaded archive does not contain a 'pixi' binary"
+
+            # make sure it's executable
+            chmod a+x $tmp/pixi || die "failed to make $tmp/pixi executable"
+
+            # journaling file systems don't guarantee journal queued order between binary content and file names,
+            # so force the binary content to be written before we move it to the final location so we can't possible
+            # end up with an incomplete binary at the final name.
+            sync
+            
+            # Move to the final location atomically
+            mv -fT -- "$tmp/pixi" "$pixi_bin"
         fi
-    }
-
-    gen_stampped_hook() {
-        # cleanup the $HOOK.tmp and $HOOK.new if still present when we return
-        trap 'rm -f "$HOOK.tmp" "$HOOK.new" || :' RETURN
-        
-        # Generate the automatic hook file manually, but put it in .tmp
-        # Creates the lock file if necessary as part of the call.
-        "$PIXI" shell-hook --manifest-path "$TOML" --locked --shell bash > "$HOOK.tmp"
-
-        # Calculate the stamp from our TOML and lock
-        STAMP=$(get_stamp) || die "failed to get stamp for $TOML and $LOCK"
-
-        # prepend our hook stamp comment to the existing activation hook
-        { gen_hook_stamp "$STAMP"; cat "$HOOK.tmp"; } > "$HOOK.new"
-
-        mv "$HOOK.new" "$HOOK"
-    }
-
-    # We can check the hook without holding a lock
-    if ! hook_ok; then
-        # Hook wasn't ok, so grab the lock to synchronize parallel calls
-        exec 9>"$BS_LOCK"
-        flock 9 # parallel callers wait, then re-check
-        # Recheck the hook in case a parallel call fixed it while we were waiting
-        if ! hook_ok; then
-            # make sure we have the pixi binary, downloading it if needed
-            get_pixi "$PIXI"
-
-            # We have to manually generate the activation hook file so we can ensure the
-            # lock file is created and so we can generate a sha256sum stamp of the TOML+lock
-            # that we add as a comment to the start of the hook. That way if the TOML or lock
-            # ever change, we re-generate it.
-            gen_stampped_hook
-        fi
-        exec 9>&-
     fi
-    
-    # If we're already in a pixi environment, it must be a different one. Strip the old environment's PATH
-    #  
-    ORIG_PATH=$PATH
-    if [[ -n ${_WS_ACTIVE_ENVDIR:-} ]]; then
-        # Split the PATH on ':' into lines, and filter out the lines that match the pre-existing _WS_ACTIVE_ENVDIR/bin. Then
-        # re-join them with ':'.
-        ORIG_PATH=$(printf '%s' "$PATH" | tr ':' '\n' | grep -vxF "${_WS_ACTIVE_ENVDIR}/bin" | paste -sd: -)
-    fi
+)
 
-    # Activate our pixi environment by sourcing the activation hook script
-    set +u
-    source "$HOOK"
-    set -u
-
-    # Override the PATH that's been stripped of any other pixi environment's _WS_ACTIVE_ENVDIR/bin,
-    # and add our own pixi environment to the front.
-    # Export _WS_ACTIVE_ENVDIR as our current ENVDIR so re-entry can skip re-activating, and our path can
-    # be dropped from the PATH of other pixi environment construction.
-    PATH=$ENVDIR/bin:$ORIG_PATH
-    export _WS_ACTIVE_ENVDIR=$ENVDIR
-fi
-# Re-exec as the COMMAND with the ARGS now that we're within the correct pixi environment
-exec "$@"
+get_pixi "$PIXI"
+exec "$PIXI" run --manifest-path "$PIXI_TOML" --executable -- \
+    /usr/bin/env "_PIXI_BS_ACTIVE_PROJECT=$PROJECT_DIR" "$@"
