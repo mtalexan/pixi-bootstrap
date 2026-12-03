@@ -1,18 +1,35 @@
 #!/usr/bin/env bash
-# Usage: pixi-bs PROJECT_DIR COMMAND [ARGS...]
+# Usage: pixi-bs PROJECT_DIR[#NAME] COMMAND [ARGS...]
 #
 # PROJECT_DIR is the directory containing pixi.toml and optionally pixi.lock. 
 #             If there is no pixi.lock already, or it's not up to date with the
 #             pixi.toml, it will be updated automatically and must be writeable.
+#             The path is resolved with 'readlink -e' before being used so that it
+#             is normalized and absolute before appending the `pixi.toml` file name.
+#             Symlinks are followed, but a symlinked pixi.toml within the PROJECT_DIR
+#             is not resolved before being parsed so a pixi.toml can be symlinked to
+#             two different directories and will be used as if they were separate files
+#             in each of those directories. The resolved PROJECT_DIR is used (with the NAME)
+#             to uniquely identify environments for determining when the same environment
+#             is already active, so different relative paths or paths via different symlinks
+#             to the same PROJECT_DIR are treated as the same when the NAME also matches.
+# #NAME is an optional suffix to the PROJECT_DIR. If specified, the 'NAME' environment from
+#       the pixi.toml is used. If ommitted, it is the same as specifying '#default', which
+#       corresponds the the 'default' (default) pixi environment in the pixi.toml.
+#       Because '#' is a special shell character, it is necessary to quote the "PROJECT_DIR#NAME"
+#       argument.
 # COMMAND is the script interpreter to execute within the environment. e.g. 'python', 'ruby', etc.
-# ARGS should almost always be '$@', so the arguments to the script are passed thru.
+#         This script will be invoked via the specified interpreter.
+# ARGS... should almost always be '"$0" "$@"'. It's the name of the script the shebang is in in, and the
+#         arguments passed to it. They get passed to the COMMAND as arguments so the $0 script's shebang
+#         will get skipped when invoked within the pixi environment since it's executed directly by COMMAND.
 #
 # Example shebang:
-#   #!/usr/bin/env -S bash -c 'd=$(dirname "$(readlink -e -- "$1")"); exec "$d/../../pixi-bs" "$d/../../.." python "$@"' _
+#   #!/usr/bin/env -S bash -c 'd=$(dirname "$(readlink -e -- "$0")"); exec "$d/../../pixi-bs" "$d/../../..#tools" python "$0" "$@"'
 # Kernel shebang length limits apply (can be as low as 128 in some cases).
 #
 # This will automatically download the PIXI_VERSION of pixi into the global PIXI_BIN_CACHE if it's not already
-# present, and will then activate the environment in the project root that's described by the pixi.toml. A pixi.lock
+# present, and will then activate the 'tools' environment in the project root's pixi.toml. A pixi.lock
 # will be respected if present. The interpreter command specified will then be run to execute the script the
 # shebang is in from within that environment.
 # Calls to other scripts with the shebangs will activate the new environment on top of the current one only if
@@ -37,10 +54,8 @@
 #                   not then it checks the rattler::default_cache_dir setting in the global config. Usually this will
 #                   end up as $HOME/.cache/rattler/cache
 # Reserved:
-#   _PIXI_BS_ACTIVE_PROJECT: Used internally to track what workspace environment we're currently in,
-#                             if any, so we can avoid re-activating an environment we're already in.
-#                             Note that entering a new pixi environment on top of an existing one ism
-#                             not considered equivalent and re-entering the outer one will re-activate it.
+#   _PIXI_BS_ACTIVE_ENVIRONMENT: The current active pixi environment, if any. Used to avoid re-activating the same environment when
+#                                calling between scripts that use the same pixi environment in the shebang.
 set -euo pipefail
 
 die() {
@@ -48,25 +63,36 @@ die() {
     exit 1
 }
 
-(( $# >= 2 )) || die "usage: pixi-bs PROJECT_DIR COMMAND [ARGS...]"
+(( $# >= 2 )) || die "usage: pixi-bs PROJECT_DIR[#NAME] COMMAND [ARGS...]"
 
-PROJECT_DIR=$(readlink -e -- "$1") || die "project dir '$1' does not exist"
+# everything before the first '#', if any, is the project path
+project_path=${1%%#*} # strip longest suffix
+# The environment is everything after a '#', if present, and defaults to 'default' if not speicified.
+# We cannot have a '#' with no name though.
+# If we didn't pass `--environment` tot he pixi command at all, it would use 'default', so that's why it's our
+# default here.
+environment_name=default
+if [[ $1 == *'#'* ]]; then
+    environment_name=${1#*#} # strip shortest prefix
+    # There was a `#` in the argument, so the environment name isn't allowed to be blank
+    [[ -n $environment_name ]] || die "expected a single environment name after #: $1"
+fi
+[[ -n $project_path ]] || die "project dir is empty: $1"
+shift
+
+PROJECT_DIR=$(readlink -e -- "$project_path") || die "project dir '$project_path' does not exist"
 [[ -d $PROJECT_DIR ]] || die "project dir isn't a directory: $PROJECT_DIR"
 [[ -w $PROJECT_DIR ]] || die "project dir must be writeable: $PROJECT_DIR"
-shift
 
 # Make sure we have a pixi.toml in the project directory.
 PIXI_TOML=$PROJECT_DIR/pixi.toml
 [[ -f $PIXI_TOML ]] || die "Required $PIXI_TOML doesn't exist"
 
-# PROJECT_DIR must already be an absolute path with all symlinks resolved, so different relative paths
-# from separate script shebangs resolve to the same thing.
-# 
-# We assume that pixi environments will only be nested by calls to other scripts that also use
-# the shebang. So we don't need to handle the case where re-entering an already-active environment might have
-# changed the settings or workspace definition.
-if [[ ${_PIXI_BS_ACTIVE_PROJECT:-} == "$PROJECT_DIR" ]]; then
-    # We're already within the pixi environment, we just need to exec as the interpreter command
+# must be after the PROJECT_DIR is resolved with readlink so it's normalized and absolute
+active_environment="${PROJECT_DIR}#${environment_name}"
+
+# An exact match reuses the activation without checking for workspace changes.
+if [[ ${_PIXI_BS_ACTIVE_ENVIRONMENT:-} == "$active_environment" ]]; then
     exec "$@"
 fi
 
@@ -162,5 +188,5 @@ get_pixi() (
 )
 
 get_pixi "$PIXI"
-exec "$PIXI" run --manifest-path "$PIXI_TOML" --executable -- \
-    /usr/bin/env "_PIXI_BS_ACTIVE_PROJECT=$PROJECT_DIR" "$@"
+exec "$PIXI" run --manifest-path "$PIXI_TOML" --environment="$environment_name" --executable -- \
+    /usr/bin/env "_PIXI_BS_ACTIVE_ENVIRONMENT=$active_environment" "$@"
