@@ -64,6 +64,16 @@ Modifying these variables from within an activated pixi environment can have une
 
 **NOTE:** It is recommended to limit how many different pixi environments your tools use/need, especially for scripts called with high frequency. The activation overhead can add up quickly. Combining environments so there are fewer but with more tools, including some that are infrequently used, will have better performance.
 
+## Tests
+
+This project dog-foods itself. The `tests/run.sh` makes use of the `pixi-bs` shebang and the `pixi.toml`/`pixi.lock` file in the root of the repo to run python-based tests.
+
+Run tests by doing `./tests/run.sh`. 
+
+Tests include unit testing, as well as some example "projects". The example projects are run with a separate isolated pixi binary and tool cache to verify they work properly.
+
+If `pixi-bs` is failing, the dog-fooding of the test environment could start failing. Make sure host system has the minimum require Python version listed in the `pixi.toml`, and then bypass the `pixi-bs` shebang for the tests by running `bash ./tests/run.sh` (the explicit `bash` command will skip the shebang).
+
 ## Design
 
 Pixi is the only solution available that:
