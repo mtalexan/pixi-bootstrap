@@ -16,6 +16,10 @@ Example shebang:
 # ... ruby code here ....
 ```
 
+### Agents
+
+An `.agents/skills/pixi-bs/SKILL.md` is available in this repo to assist in making automated use of this tool.
+
 ### Details
 
 In the example shebang line:
