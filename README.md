@@ -9,6 +9,8 @@ A script that can be used as the shebang of a script to bootstrap [pixi](https:/
 3. Write callable scripts that use a specialized shebang to point to this script so it auto-bootstraps the pixi environment your `pixi.toml` describes.
 4. Optionally, commit the `pixi.lock` file to your project as well.
 
+To enter the environment in an interactive shell, run `pixi-bs path/to/project-dir bash` (or replace `bash` with your preferred shell).
+
 Example shebang:
 ```ruby
 #!/usr/bin/env -S bash -c 'd=$(dirname "$(readlink -e -- "$0")"); exec "$d/foo/pixi-bs" "$d/..#default" ruby "$0" "$@"'
