@@ -47,7 +47,7 @@ class BootstrapTests(unittest.TestCase):
         self.project = self.root / "project with spaces"
         self.project.mkdir()
         (self.project / "pixi.toml").write_text("")
-        self.pixi = self.root / "pixi-binaries" / "0.70.0" / "pixi"
+        self.pixi = self.root / "pixi-binaries" / "0.86.0" / "pixi"
         self.pixi.parent.mkdir(parents=True)
         self.pixi.write_text(FAKE_PIXI)
         self.pixi.chmod(0o755)
@@ -220,7 +220,7 @@ class PixiIntegrationTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory(prefix="pixi-bs-integration-")
         self.root = Path(self.tmp.name)
         self.env = bootstrap_env()
-        pixi = self.root / "binaries" / "0.70.0" / "pixi"
+        pixi = self.root / "binaries" / "0.86.0" / "pixi"
         pixi.parent.mkdir(parents=True)
         pixi.symlink_to(Path(self.env["PIXI_TEST_BINARY"]).resolve())
         self.env.update(

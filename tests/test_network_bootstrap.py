@@ -67,7 +67,7 @@ class NetworkBootstrapTests(unittest.TestCase):
     def test_cowsay_bootstraps_default_and_alternate_pixi_versions(self):
         project = self.root / "tests" / "fixtures" / "cowsay"
         for version in (None, "0.69.0"):
-            with self.subTest(version=version or "0.70.0"):
+            with self.subTest(version=version or "0.86.0"):
                 result = self.run_script("cowsay", "say.sh", "pixi cowsay works", version=version)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 lines = result.stdout.splitlines()
@@ -76,7 +76,7 @@ class NetworkBootstrapTests(unittest.TestCase):
                 self.assertEqual(cowsay, project / ".pixi" / "envs" / "default" / "bin" / "cowsay")
                 self.assertTrue(cowsay.is_file())
                 self.assertIn("pixi cowsay works", result.stdout)
-                self.assert_cached_pixi(version or "0.70.0")
+                self.assert_cached_pixi(version or "0.86.0")
                 self.assertTrue(any(self.packages.rglob("*cowsay*")), self.packages)
 
         result = self.run_script(
@@ -98,7 +98,7 @@ class NetworkBootstrapTests(unittest.TestCase):
         project = self.root / "tests" / "fixtures" / "nushell"
         self.assertEqual(interpreter, project / ".pixi" / "envs" / "default" / "bin" / "nu")
         self.assertIn("nushell interpreter works", lines)
-        self.assert_cached_pixi("0.70.0")
+        self.assert_cached_pixi("0.86.0")
         self.assertTrue(any(self.packages.rglob("*nushell*")), self.packages)
 
 

@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+#
+# Originally from https://github.com/mtalexan/pixi-bootstrap
+#
 # Usage: pixi-bs PROJECT_DIR[#NAME] COMMAND [ARGS...]
 #
 # PROJECT_DIR is the directory containing pixi.toml and optionally pixi.lock. 
@@ -44,7 +47,7 @@
 # The pixi.lock is generated next to the pixi.toml if it doesn't already exist, and is only updated if the pixi.toml is changed.
 #
 # Global Environment Variables:
-#   PIXI_VERSION: Pixi binary version to download/use, default 0.70.0.
+#   PIXI_VERSION: Pixi binary version to download/use, default 0.86.0.
 #   PIXI_URL: Release URL root for the pixi binary. Default https://github.com/prefix-dev/pixi/releases/download.
 #             Will have /v$PIXI_VERSION/pixi-$ARCH-unknown-linux-musl.tar.gz appended to it.
 #   PIXI_BIN_CACHE: Global cache folder for downloaded pixi binaries. Uses a PIXI_VERSION subfolder for each version.
@@ -56,6 +59,29 @@
 # Reserved:
 #   _PIXI_BS_ACTIVE_ENVIRONMENT: The current active pixi environment, if any. Used to avoid re-activating the same environment when
 #                                calling between scripts that use the same pixi environment in the shebang.
+#
+# MIT License
+#
+# Copyright (c) 2026 mtalexan
+#
+# Permission is hereby granted, free of charge, to any person obtaining a copy
+# of this software and associated documentation files (the "Software"), to deal
+# in the Software without restriction, including without limitation the rights
+# to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+# copies of the Software, and to permit persons to whom the Software is
+# furnished to do so, subject to the following conditions:
+#
+# The above copyright notice and this permission notice shall be included in all
+# copies or substantial portions of the Software.
+#
+# THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+# IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+# FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+# AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+# LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+# OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+# SOFTWARE.
+
 set -euo pipefail
 
 die() {
@@ -96,7 +122,7 @@ if [[ ${_PIXI_BS_ACTIVE_ENVIRONMENT:-} == "$active_environment" ]]; then
     exec "$@"
 fi
 
-PIXI_VERSION=${PIXI_VERSION:-0.70.0}
+PIXI_VERSION=${PIXI_VERSION:-0.86.0}
 [[ $PIXI_VERSION =~ ^[0-9][0-9A-Za-z.+-]*$ ]] || die "invalid PIXI_VERSION '$PIXI_VERSION'"
 
 PIXI_URL=${PIXI_URL:-https://github.com/prefix-dev/pixi/releases/download}
@@ -174,7 +200,7 @@ get_pixi() (
             [[ -f $tmp/pixi ]] || die "downloaded archive does not contain a 'pixi' binary"
 
             # make sure it's executable
-            chmod a+x $tmp/pixi || die "failed to make $tmp/pixi executable"
+            chmod a+x "$tmp/pixi" || die "failed to make $tmp/pixi executable"
 
             # journaling file systems don't guarantee journal queued order between binary content and file names,
             # so force the binary content to be written before we move it to the final location so we can't possible
