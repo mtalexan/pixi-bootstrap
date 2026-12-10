@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Originally from https://github.com/mtalexan/pixi-bootstrap
+# Originally from https://github.com/mtalexan/pixi-bootstrap 6ad73120cfd63602c5ffdeb6d0706ee03fcfe9d4
 #
 # Usage: pixi-bs PROJECT_DIR[#NAME] COMMAND [ARGS...]
 #
@@ -166,8 +166,8 @@ get_pixi() (
         if ! [[ -f $pixi_bin && -x $pixi_bin ]]; then
             local tmp
             tmp=$(mktemp -d ".pixi-download.XXXXXXXX") || die "failed to create temporary download folder"
-            # cleanup on function return
-            trap 'rm -rf "$tmp"' RETURN
+            # Clean up when the download subshell exits.
+            trap 'rm -rf "$tmp"' EXIT
     
             local arch
             arch=$(uname -m)
